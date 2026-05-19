@@ -4,7 +4,7 @@ Copyright (C) {2016} {Accelight Inc.}
 """
 #specification about coding above must be stated in 1st or 2nd line
 
-import sys, os, re, subprocess, curses, locale, unicodedata, treemod, filecmp, argparse
+import sys, os, re, subprocess, curses, locale, unicodedata, shutil, treemod, filecmp, argparse
 
 def CheckArgument():
 	parser = argparse.ArgumentParser()
@@ -93,6 +93,11 @@ def IsPathUnder(path, root):
 		return os.path.commonpath([path, root]) == root
 	except ValueError:
 		return False
+
+def DiffEditorCommand(*paths):
+	if shutil.which("nvim") is not None:
+		return ["nvim", "-d"] + list(paths)
+	return ["vimdiff"] + list(paths)
 
 
 def MakeTreeFromDiffResults(left_path, right_path, diff_results):
@@ -374,7 +379,7 @@ class Filer(CursesApp):
 			if node.isdir:
 				pass
 			else:
-				cmd = ["vimdiff", tmp_path]
+				cmd = DiffEditorCommand(tmp_path)
 				cmd_result = self.ExecuteShellCmd(cmd)
 				if cmd_result==True:
 					while node != None:
@@ -388,7 +393,7 @@ class Filer(CursesApp):
 			if node.isdir:
 				pass
 			else:
-				cmd = ["vimdiff", tmp_path]
+				cmd = DiffEditorCommand(tmp_path)
 				cmd_result = self.ExecuteShellCmd(cmd)
 				if cmd_result==True:
 					while node != None:
@@ -400,7 +405,7 @@ class Filer(CursesApp):
 		elif node.status == "d" or node.status == "i":
 			left_path = self.tree.left + self.path + "/" + node.name
 			right_path = self.tree.right + self.path + "/" + node.name
-			cmd = ["vimdiff", left_path, right_path]
+			cmd = DiffEditorCommand(left_path, right_path)
 			cmd_result = self.ExecuteShellCmd(cmd, skip_ask=True)
 			if cmd_result==True:
 				if filecmp.cmp(left_path, right_path, shallow=False):
