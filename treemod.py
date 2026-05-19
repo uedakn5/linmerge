@@ -3,7 +3,7 @@
 Copyright (C) {2016} {Accelight Inc.}
 """
 
-import sys, os, time, datetime, shlex, subprocess, re
+import sys, os, datetime
 
 class Node:
 	def __init__(self, leftTime="", rightTime="", isdir=None, next=None, child=None, name=None, status=None, path=None, parent=None):
@@ -16,6 +16,7 @@ class Node:
 		self.leftTime = leftTime
 		self.rightTime = rightTime
 		self.isdir = isdir
+		self.tail = None
 	def show_info(self):
 		print("----------------------------------")
 		print(self)
@@ -29,31 +30,19 @@ class Node:
 		print("rightTime: " + str(self.rightTime))
 
 class Tree(Node):
-	def __init__(self, name, left, right, dict={}):
+	def __init__(self, name, left, right, node_dict=None):
 		root = Node(name = name, status="")
 		self.root = root
-		self.dict = dict
+		self.node_dict = node_dict if node_dict is not None else {}
 		self.left = left
 		self.right = right
 	def set_Node(self, parent, node):
-		"""
-		#debug
 		if parent.child is None:
 			parent.child = node
+			parent.tail = node
 		else:
-			#tmp_node = parent.child
-			while parent.child.next is not None:
-				parent.child = parent.child.next
-			parent.child.next = node
-		#debug
-		"""
-		if parent.child is None:
-			parent.child = node
-		else:
-			tmp_node = parent.child
-			while tmp_node.next is not None:
-				tmp_node = tmp_node.next
-			tmp_node.next = node
+			parent.tail.next = node
+			parent.tail = node
 
 
 def make_Tree(tree, path, status):
@@ -62,47 +51,54 @@ def make_Tree(tree, path, status):
 	while var < len(path):
 		left_path = tree.left + "/" + key[var] #full path 
 		right_path = tree.right + "/" + key[var] #full path
-		left_time_stamp = getTimeStamp(left_path)
-		right_time_stamp = getTimeStamp(right_path)
+		if var == len(path) - 1:
+			left_time_stamp = getTimeStamp(left_path)
+			right_time_stamp = getTimeStamp(right_path)
+		else:
+			left_time_stamp = ""
+			right_time_stamp = ""
 		isdir = checkIsDir(left_path) or checkIsDir(right_path)
 		if var == 0:
-			if key[var] not in tree.dict:
+			if key[var] not in tree.node_dict:
 				if len(path) == 1:
-						tree.dict[key[var]] = Node(name=path[var], isdir=isdir, status=status, parent=tree.root, leftTime=left_time_stamp, rightTime=right_time_stamp)
+						tree.node_dict[key[var]] = Node(name=path[var], isdir=isdir, status=status, parent=tree.root, leftTime=left_time_stamp, rightTime=right_time_stamp)
 				else:
-						tree.dict[key[var]] = Node(name=path[var], isdir=isdir, status="", parent=tree.root, leftTime=left_time_stamp, rightTime=right_time_stamp)
-				tree.set_Node(parent=tree.root, node=tree.dict[key[var]])
+						tree.node_dict[key[var]] = Node(name=path[var], isdir=isdir, status="", parent=tree.root, leftTime=left_time_stamp, rightTime=right_time_stamp)
+				tree.set_Node(parent=tree.root, node=tree.node_dict[key[var]])
 			else:
-				pass
+				if len(path) == 1:
+					tree.node_dict[key[var]].status = status
 		elif 0 < var < len(path)-1:
-			if key[var] not in tree.dict:
-				tree.dict[key[var]] = Node(name=path[var], isdir=isdir, status="", parent=tree.dict[key[var-1]], leftTime=left_time_stamp, rightTime=right_time_stamp)
-				tree.set_Node(parent=tree.dict[key[var-1]], node=tree.dict[key[var]])
+			if key[var] not in tree.node_dict:
+				tree.node_dict[key[var]] = Node(name=path[var], isdir=isdir, status="", parent=tree.node_dict[key[var-1]], leftTime=left_time_stamp, rightTime=right_time_stamp)
+				tree.set_Node(parent=tree.node_dict[key[var-1]], node=tree.node_dict[key[var]])
 			else:
 				pass
 		elif var == len(path) -1:
-			tree.dict[key[var]] = Node(name=path[var], isdir=isdir, status=status, parent=tree.dict[key[var-1]], leftTime=left_time_stamp, rightTime=right_time_stamp)
-			tree.set_Node(parent=tree.dict[key[var-1]], node=tree.dict[key[var]])
+			if key[var] in tree.node_dict:
+				tree.node_dict[key[var]].status = status
+			else:
+				tree.node_dict[key[var]] = Node(name=path[var], isdir=isdir, status=status, parent=tree.node_dict[key[var-1]], leftTime=left_time_stamp, rightTime=right_time_stamp)
+				tree.set_Node(parent=tree.node_dict[key[var-1]], node=tree.node_dict[key[var]])
 		var += 1
-	return key	#debug
+	return key
 
 def getTimeStamp(path):
 	try:
 		time=os.stat(path).st_mtime
 		time=datetime.datetime.fromtimestamp(time)
 		time=time.strftime("%Y-%m-%d %H:%M:%S")
-	except:
+	except OSError:
 		time=""
 	return time
 
 def checkIsDir(path):
 	try:
 		return os.path.isdir(path)
-	except:
-		return false
+	except OSError:
+		return False
 
 
 
 if __name__ == "__main__":
 	sys.exit()
-

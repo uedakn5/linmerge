@@ -4,7 +4,7 @@ Copyright (C) {2016} {Accelight Inc.}
 """
 #specification about coding above must be stated in 1st or 2nd line
 
-import sys, os, re, shlex, subprocess, curses, locale, time, datetime, treemod, filecmp, argparse
+import sys, os, re, subprocess, curses, locale, unicodedata, treemod, filecmp, argparse
 
 def CheckArgument():
 	parser = argparse.ArgumentParser()
@@ -35,35 +35,35 @@ def GetDiffResults(args):
 		sys.exit()
 	#オプションをチェック
 	#check option
-	option_list = []
+	flags = ["-rq"]
 	if args.show:
-		option_list.append("s")
+		flags.append("-s")
 	if args.space:
-		option_list.append("w")
+		flags.append("-w")
 	if args.case:
-		option_list.append("i")
+		flags.append("-i")
 	if args.blank:
-		option_list.append("B")
+		flags.append("-B")
 	if args.o_space:
-		option_list.append("b")
+		flags.append("-b")
 	if args.tab:
-		option_list.append("e")
+		flags.append("-e")
 	
 	#chedk if there is exclude option
 	if args.exclude is not None:
 		for word in args.exclude:
-			option_list.append(' --exclude=' + word) #do not remove the blank space before --exclude
+			flags.append("--exclude=" + word)
 
-	if option_list != []:
-		options = "".join(option_list)
-		cmd = "LANG=C diff -rq{0} {1} {2}".format(options, dirs[0], dirs[1])
-	else:
-		cmd = "LANG=C diff -rq {0} {1}".format(dirs[0], dirs[1])
-	p = subprocess.Popen(cmd, shell=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+	env = os.environ.copy()
+	env["LANG"] = "C"
+	cmd = ["diff"] + flags + [dirs[0], dirs[1]]
+	p = subprocess.Popen(cmd, shell=False, env=env, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
 	stdout_ori, stderr = p.communicate()
+	if p.returncode == 2:
+		print("ERROR: diff command failed:\n" + stderr.decode("utf-8", "ignore"))
+		sys.exit(1)
 	stdout = stdout_ori.decode("utf-8", "ignore") 
-	diff_results = re.split("\n", stdout)
-	diff_results.pop(-1)#末尾の改行コードを取り除くremove \n in last
+	diff_results = stdout.splitlines()
 	#diffの結果が空リストでないかチェック
 	#check if diff_results is empty or not
 	if diff_results == []:
@@ -71,68 +71,77 @@ def GetDiffResults(args):
 		sys.exit()
 	return dirs[0], dirs[1], diff_results
 
+def ParseDiffResult(diff_result):
+	if diff_result.startswith("Only in "):
+		location, name = diff_result[len("Only in "):].rsplit(": ", 1)
+		return "only", location, name, None
+	if diff_result.startswith("Files "):
+		if diff_result.endswith(" are identical"):
+			body = diff_result[len("Files "):-len(" are identical")]
+			status = "i"
+		elif diff_result.endswith(" differ"):
+			body = diff_result[len("Files "):-len(" differ")]
+			status = "d"
+		else:
+			return None, None, None, None
+		left_file, right_file = body.rsplit(" and ", 1)
+		return "both", left_file, right_file, status
+	return None, None, None, None
+
+def IsPathUnder(path, root):
+	try:
+		return os.path.commonpath([path, root]) == root
+	except ValueError:
+		return False
+
 
 def MakeTreeFromDiffResults(left_path, right_path, diff_results):
 	tree = treemod.Tree(name="root", left=left_path, right=right_path)
+	left_depth = len(left_path.split("/"))
+	right_depth = len(right_path.split("/"))
 	for diff_result in diff_results:
-		diff_result_words = diff_result.split()
-		if diff_result_words[0] == "Only":
-			tmp_path_str = diff_result_words[2].rstrip(":")
+		result_type, first_path, second_path, status = ParseDiffResult(diff_result)
+		if result_type == "only":
+			tmp_path_str = first_path
 			path_list = tmp_path_str.split("/")
-			path_list.append(diff_result_words[3])
-			if diff_result_words[2].startswith(left_path):#左のみに存在 / only exists in left
-				del_len=len(left_path.split("/"))
-				del path_list[0:del_len]
-				#treemod.make_Tree(tree, path=path_list, status="l")
-				tmp = treemod.make_Tree(tree, path=path_list, status="l")	#debug
+			path_list.append(second_path)
+			if IsPathUnder(first_path, left_path):#左のみに存在 / only exists in left
+				del path_list[0:left_depth]
+				treemod.make_Tree(tree, path=path_list, status="l")
 			else:#右のみに存在 only exists in right
-				del_len=len(right_path.split("/"))
-				del path_list[0:del_len]
-				#treemod.make_Tree(tree, path=path_list, status="r")
-				tmp = treemod.make_Tree(tree, path=path_list, status="r")	#debug
-		else:#左右に存在 / exist in both
-			tmp_path_str = diff_result_words[1].replace(left_path+"/", "", 1)
-			path_list = tmp_path_str.split("/")
-			if diff_result_words[-1] == "identical":
-				#treemod.make_Tree(tree, path=path_list, status="i")
-				tmp = treemod.make_Tree(tree, path=path_list, status="i")	#debug
-			elif diff_result_words[-1] == "differ":
-				#treemod.make_Tree(tree, path=path_list, status="d")
-				tmp = treemod.make_Tree(tree, path=path_list, status="d")	#debug
+				del path_list[0:right_depth]
+				treemod.make_Tree(tree, path=path_list, status="r")
+		elif result_type == "both":#左右に存在 / exist in both
+			path_list = first_path.split("/")
+			del path_list[0:left_depth]
+			treemod.make_Tree(tree, path=path_list, status=status)
 	return tree
 
 #MakeTreeFromDiffResultsからの変化を最小にしたので冗長．改良の余地あり．
 #made changes from MakeTreeFromDiffResults are smallest, can be improved
 def MakeRecursiveTreeFromDiffResults(left_path, right_path, diff_results):
 	tree = treemod.Tree(name="root", left=left_path, right=right_path)
+	left_depth = len(left_path.split("/"))
+	right_depth = len(right_path.split("/"))
 	for diff_result in diff_results:
-		diff_result_words = diff_result.split()
-		if diff_result_words[0] == "Only":
-			tmp_path_str = diff_result_words[2].rstrip(":")
+		result_type, first_path, second_path, status = ParseDiffResult(diff_result)
+		if result_type == "only":
+			tmp_path_str = first_path
 			path_list = tmp_path_str.split("/")
-			path_list.append(diff_result_words[3])
-			if diff_result_words[2].startswith(left_path):#左のみ / only exists in left
-				del_len=len(left_path.split("/"))
-				del path_list[0:del_len]
+			path_list.append(second_path)
+			if IsPathUnder(first_path, left_path):#左のみ / only exists in left
+				del path_list[0:left_depth]
 				path_list=["/".join(path_list)]
 				treemod.make_Tree(tree, path=path_list, status="l")
-				#tmp = treemod.make_Tree(tree, path=path_list, status="l")	#debug
 			else:#右のみ / only exists in right 
-				del_len=len(right_path.split("/"))
-				del path_list[0:del_len]
+				del path_list[0:right_depth]
 				path_list=["/".join(path_list)]
 				treemod.make_Tree(tree, path=path_list, status="r")
-				#tmp = treemod.make_Tree(tree, path=path_list, status="r")
-		else:
-			tmp_path_str = diff_result_words[1].replace(left_path+"/", "", 1)
-			path_list = tmp_path_str.split("/")
+		elif result_type == "both":
+			path_list = first_path.split("/")
+			del path_list[0:left_depth]
 			path_list=["/".join(path_list)]
-			if diff_result_words[-1] == "identical":
-				treemod.make_Tree(tree, path=path_list, status="i")
-				#tmp = treemod.make_Tree(tree, path=path_list, status="i")
-			elif diff_result_words[-1] == "differ":
-				treemod.make_Tree(tree, path=path_list, status="d")
-				#tmp = treemod.make_Tree(tree, path=path_list, status="d")
+			treemod.make_Tree(tree, path=path_list, status=status)
 	return tree
 
 def CheckRecursiveFlagAndMakeTree(is_recursive, left_path, right_path, diff_results):
@@ -149,18 +158,14 @@ draw window
 class CursesApp(object):
 	def __init__(self, stdscr):
 		self.stdscr = stdscr
-		curses.curs_set(0) #カーソルを表示しない / hide cursor
+		try:
+			curses.curs_set(0) #カーソルを表示しない / hide cursor
+		except curses.error:
+			pass
 		self.stdscr.keypad(1) #エスケープシーケンスが解釈される / interprete escape sequences generated by keys
 		self.x=0
 		self.y=0
 		(self.h, self.w)=self.stdscr.getmaxyx() #高さ，幅を取得 / get height and width of sceen
-
-
-	def finalize(self):
-		curses.nocbreak()
-		self.stdscr.keypad(0)
-		curses.echo()
-		curses.endwin()
 
 class suspend_curses():
 	def __enter__(self):
@@ -188,14 +193,39 @@ class PadList(object):
 		self.format="%-"+("%d" % (self.right-self.left-1))+"s" #文字列を左寄せ / left-align
 		self.pad=curses.newpad(self.lines, self.right-self.left)
 
+	def charWidth(self, char):
+		if unicodedata.combining(char):
+			return 0
+		if unicodedata.east_asian_width(char) in ("F", "W"):
+			return 2
+		return 1
+
+	def truncateText(self, text, max_width):
+		width = 0
+		chars = []
+		for char in text:
+			char_width = self.charWidth(char)
+			if width + char_width > max_width:
+				break
+			chars.append(char)
+			width += char_width
+		return "".join(chars)
+
+	def textWidth(self, text):
+		return sum(self.charWidth(char) for char in text)
+
+	def fitText(self, text, width):
+		text = self.truncateText(text, width)
+		return text + " " * (width - self.textWidth(text))
+
 	def setText(self, y, x, text, attrib = curses.A_NORMAL):
-		if y<0: 
-			pass
-		if y>=self.lines:
-			pass
+		if y < 0 or y >= self.lines:
+			return
 		self.items[y]=text
-		#self.pad.addstr(y, x, (self.format % text), attrib)
-		self.pad.addstr(y, x, text, attrib)
+		max_width = self.right - self.left - x - 1
+		if max_width <= 0:
+			return
+		self.pad.addstr(y, x, self.truncateText(text, max_width), attrib)
         
 	def select(self, index):
 		height=self.bottom-self.top
@@ -260,6 +290,7 @@ class Filer(CursesApp):
 		self.callbacks[0x0a]=self.Enter
 		self.callbacks[ord("h")]=self.CpToLeft
 		self.callbacks[ord("l")]=self.CpToRight
+		self.callbacks[curses.KEY_RESIZE]=self.Resize
 
 	def setPadInfo(self):
 		self.current_nodes=[]
@@ -297,8 +328,6 @@ class Filer(CursesApp):
 		self.textPad.setText(4, 0, "q / ESC :exit", color("cb","B")) 
 		self.textPad.setText(5, 0, "="*(self.w-5), color("cb","B")) 
 		self.textPad.refresh()
-		#self.textPad.setText(0, 0, "j:scroll down, k:scroll up, g:scroll top, G:scroll bottom, q:exit, h:merge to left, l:merge to right")
-
 		#メインのPad / main pad
 		time_len = 20
 		status_len = 6
@@ -308,13 +337,14 @@ class Filer(CursesApp):
 			self.selected = self.mainPad.selected
 			self.mainPad.clear()
 		self.mainPad=PadList(top=10, left=0, bottom=self.h-2, right=self.w-1, lines=len(self.current_nodes))
+		name_width = self.w - 2*time_len - status_len - self.mainPad.textWidth(joint_space)*3 - 3
+		name_width = max(1, name_width)
 		for i, node in enumerate(self.current_nodes):
-			tmp_folder_text = "{0:<"+ str(self.w-2*time_len-status_len-15) +"}"
 			if node.isdir == True:
 				name_text = node.name +"/"
 			else:
 				name_text = node.name
-			folder_text = tmp_folder_text.format(name_text)
+			folder_text = self.mainPad.fitText(name_text, name_width)
 			if node.status == "l":
 				info_text = joint_space.join(["L     ", node.leftTime, time_space])
 			elif node.status == "r":
@@ -326,19 +356,15 @@ class Filer(CursesApp):
 			else: #選択したノードがフォルダかつ左右に存在 / node selected is folder and exists in both
 				info_text = joint_space.join([" DIR  ", node.leftTime, node.rightTime])
 			text = joint_space.join([folder_text, info_text])
-			if re.search("\A\.{2}", text.strip()) != None:   #上のディレクトリに戻るための選択肢を表示 / back to upper dir
+			if re.search(r"\A\.{2}", text.strip()) is not None:   #上のディレクトリに戻るための選択肢を表示 / back to upper dir
 				text = "<< back"
 			self.mainPad.setText(i, 0, text)
-		#self.mainPad.select(0)clear()
-		#self.mainPad.refresh()
-
 	def Enter(self):
 		node = self.current_nodes[self.mainPad.selected]
 		if node.name == "..":
-			list = self.path.split("/")
-			list.pop(-1)
-			self.path = "/".join(list)
-			path = self.tree.left + self.path
+			parts = self.path.split("/")
+			parts.pop(-1)
+			self.path = "/".join(parts)
 			self.start = self.start.parent
 			self.setPadInfo()
 			self.mainPad.select(0)
@@ -348,7 +374,7 @@ class Filer(CursesApp):
 			if node.isdir:
 				pass
 			else:
-				cmd = "vimdiff {0}".format(tmp_path)
+				cmd = ["vimdiff", tmp_path]
 				cmd_result = self.ExecuteShellCmd(cmd)
 				if cmd_result==True:
 					while node != None:
@@ -362,11 +388,11 @@ class Filer(CursesApp):
 			if node.isdir:
 				pass
 			else:
-				cmd = "vimdiff {0}".format(tmp_path)
+				cmd = ["vimdiff", tmp_path]
 				cmd_result = self.ExecuteShellCmd(cmd)
 				if cmd_result==True:
 					while node != None:
-						node.leftTime=treemod.getTimeStamp(tmp_path)
+						node.rightTime=treemod.getTimeStamp(tmp_path)
 						node = node.parent
 					self.setPadInfo()
 					self.mainPad.select(self.selected)
@@ -374,10 +400,10 @@ class Filer(CursesApp):
 		elif node.status == "d" or node.status == "i":
 			left_path = self.tree.left + self.path + "/" + node.name
 			right_path = self.tree.right + self.path + "/" + node.name
-			cmd = "vimdiff {0} {1}".format(left_path, right_path)
-			cmd_result = self.ExecuteShellCmd(cmd, 1)
+			cmd = ["vimdiff", left_path, right_path]
+			cmd_result = self.ExecuteShellCmd(cmd, skip_ask=True)
 			if cmd_result==True:
-				if filecmp.cmp(left_path, right_path) == True:
+				if filecmp.cmp(left_path, right_path, shallow=False):
 					node.status="i"
 				else:
 					node.status="d"
@@ -392,21 +418,22 @@ class Filer(CursesApp):
 			self.start = node
 			self.path = self.path + "/" + node.name
 			self.setPadInfo()
-			self.mainPad.select(1)	#一番上にくる<< backを飛ばして次のインデッックスから / select first index (pass "<<back" button)
+			self.mainPad.select(1 if len(self.current_nodes) > 1 else 0)	#一番上にくる<< backを飛ばして次のインデッックスから / select first index (pass "<<back" button)
 			self.AllPadRefresh()
 	def AllPadRefresh(self):
-		#self.titlePad.refresh()
-		#self.textPad.refresh()
-		#self.dirInfoPad.refresh()
 		self.cmdPad.setText(0, 0, "> ", color("yb")) 
 		self.cmdPad.refresh()
-		#self.dirInfoPad.refresh(0, 0, 0, 0, 1, self.w-1) #debug
 		self.mainPad.refresh()
+	def Resize(self):
+		(self.h, self.w) = self.stdscr.getmaxyx()
+		self.setPadInfo()
+		self.mainPad.select(self.selected)
+		self.AllPadRefresh()
 	def CpToLeft(self):
 		node = self.current_nodes[self.mainPad.selected] 
 		left_path = self.tree.left + self.path + "/" + node.name
 		right_path = self.tree.right + self.path + "/" + node.name
-		cmd = "cp -rf {0} {1}".format(right_path, left_path)
+		cmd = ["cp", "-rf", right_path, left_path]
 		if node.status=="r" or node.status=="d":
 			cmd_result=self.ExecuteShellCmd(cmd)
 			if cmd_result == True:
@@ -425,7 +452,7 @@ class Filer(CursesApp):
 		node = self.current_nodes[self.mainPad.selected] 
 		left_path = self.tree.left + self.path + "/" + node.name
 		right_path = self.tree.right + self.path + "/" + node.name
-		cmd = "cp -rf {0} {1}".format(left_path, right_path)
+		cmd = ["cp", "-rf", left_path, right_path]
 		if node.status=="l" or node.status=="d":
 			cmd_result=self.ExecuteShellCmd(cmd)
 			if cmd_result == True:
@@ -440,9 +467,10 @@ class Filer(CursesApp):
 		else:
 			pass
 		self.mainPad.refresh()
-	def ExecuteShellCmd(self, cmd, skip_ask=0):
-		if skip_ask != 1: #when skip_ask=1, exec cmd without ask via cmdPad
-			self.cmdPad.setText(0, 0, "> " + cmd + "    [y/n]?", color("yb"))
+	def ExecuteShellCmd(self, cmd, skip_ask=False):
+		cmd_text = " ".join(cmd)
+		if not skip_ask: #when skip_ask=True, exec cmd without ask via cmdPad
+			self.cmdPad.setText(0, 0, "> " + cmd_text + "    [y/n]?", color("yb"))
 			self.cmdPad.refresh()
 			c = self.mainPad.pad.getch()	
 		else:
@@ -450,15 +478,15 @@ class Filer(CursesApp):
 
 		if c == ord("y"):
 			with suspend_curses():
-				subprocess.call(cmd, shell=True)
-			return 1
+				subprocess.call(cmd, shell=False)
+			return True
 		elif c == ord("n") or c == ord("j") or c == ord("k") or c == ord("g") or c == ord("G"):
 			self.cmdPad.clear()
 			self.cmdPad.setText(0, 0, ">", color("yb"))
 			self.cmdPad.refresh()
-			return 0
+			return False
 		else:
-			self.ExecuteShellCmd(cmd)
+			return None
 
 	def Down(self):
 		self.mainPad.next()
@@ -522,17 +550,11 @@ def color( color1=None, color2=None):
 	else:   #利用可能な色を指定しなかった時は白黒のノーマル / if both color are not available use normal color
 		return colorlist[""]
 
-#デバッグ用 / for debug
-def q():
-	sys.exit()
-
-
 def main(stdscr, tree):
 	locale.setlocale(locale.LC_ALL, "")
 	setColor()
 	app=Filer(stdscr=stdscr, tree=tree)
 	app.loop()
-	app.finalize()
 
 
 if __name__=='__main__':
@@ -540,5 +562,3 @@ if __name__=='__main__':
 	left_path, right_path, diff_results = GetDiffResults(args)
 	tree = CheckRecursiveFlagAndMakeTree(args.list, left_path, right_path, diff_results)
 	curses.wrapper(main, tree)
-
-
